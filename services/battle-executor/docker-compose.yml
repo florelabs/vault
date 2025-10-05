@@ -1,0 +1,126 @@
+version: '3.8'
+
+services:
+  # RabbitMQ Message Broker
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: battle-rabbitmq
+    ports:
+      - "5672:5672"    # AMQP port
+      - "15672:15672"  # Management UI
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: admin
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Redis (Celery result backend + pub/sub)
+  redis:
+    image: redis:7-alpine
+    container_name: battle-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # PostgreSQL Database (battle history)
+  postgres:
+    image: postgres:16-alpine
+    container_name: battle-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: battle_executor
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # FastAPI Server
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: battle-api
+    ports:
+      - "8000:8000"
+    environment:
+      RABBITMQ_URL: amqp://admin:admin@rabbitmq:5672/
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/battle_executor
+      LOG_LEVEL: info
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: python -m battle_executor.api.main
+    volumes:
+      - ./src:/app/src
+    restart: unless-stopped
+
+  # Celery Workers
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: battle-worker
+    environment:
+      CELERY_BROKER_URL: amqp://admin:admin@rabbitmq:5672/
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/battle_executor
+      CELERY_WORKER_CONCURRENCY: 4
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A battle_executor.workers.celery_app worker --loglevel=info --concurrency=4 --queues=battles,ranked,tournaments
+    volumes:
+      - ./src:/app/src
+    restart: unless-stopped
+    deploy:
+      replicas: 2  # Run 2 worker instances
+
+  # Flower (Celery monitoring)
+  flower:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: battle-flower
+    ports:
+      - "5555:5555"
+    environment:
+      CELERY_BROKER_URL: amqp://admin:admin@rabbitmq:5672/
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+    depends_on:
+      - rabbitmq
+      - redis
+    command: celery -A battle_executor.workers.celery_app flower --port=5555
+    restart: unless-stopped
+
+volumes:
+  rabbitmq_data:
+  redis_data:
+  postgres_data:
+
+networks:
+  default:
+    name: battle-network

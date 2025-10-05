@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "diagnostics": {
+    "globals": ["sdk", "onTurn"]
+  },
+  "workspace": {
+    "library": ["dist/lua"]
+  },
+  "hint": {
+    "enable": true,
+    "setType": true
+  },
+  "format": {
+    "enable": true
+  }
+}
